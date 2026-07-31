@@ -1,0 +1,18 @@
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+
+# Wird vom Tool neben der exe bzw. neben provision.py angelegt.
+varianten.txt
+
+# Sicherungskopien / IDE / OS
+*.bak
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
