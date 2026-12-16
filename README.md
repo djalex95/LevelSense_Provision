@@ -35,6 +35,12 @@ beschreibbar. Das Tool schreibt deshalb immer in den ersten leeren
 Slot, ueberspringt das Schreiben, wenn der Wunschzustand schon gilt,
 und legt bei Abweichung einen Korrektur-Slot an (16 Slots insgesamt).
 
+## Gemeinsame Boardcodes und Typenschild
+
+Die bestehenden Varianten 1000, 1001 und 1003 bleiben unverändert. 1000–1999 kennzeichnen Sensoren, 2000–2999 Ausgänge (2001 CAN LED-Dimmer, 2002 CAN-Relaiskarte). Die Revision bleibt ein eigenes Feld. In der OTP-Kennung 1003A steht A für die Revision. 1001 und 1003 werden auf derselben Leiterplatte bestückt. Den Druckbereich vor dem Programmieren an der Bestückung prüfen und die konkrete Variante auf dem Typenschild angeben.
+
+Die gemeinsame Campertronic-Station unterstützt 1000A, 1001A und 1003A mit getrennten Paketen und beschränkt die OTP-Erstbelegung auf leere Geräte. Sie legt keine Korrektur-Slots an. Auf dem 20 × 10 mm großen Etikett stehen Variante, Revision und das Suffix des BLE-Werksnamens. Der optionale PIN-Druck ändert die PIN im Gerät nicht.
+
 ## Variantenliste
 
 Die auswaehlbaren Hardware-Varianten stehen in `varianten.txt` neben der
