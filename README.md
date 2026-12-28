@@ -22,8 +22,8 @@ Automatisiert:
     python provision.py --variant 1003 --rev A \
         --boot Bootloader_v1.1.3.bin --dry-run
 
-Als Bootloader- und App-Datei gehen `.elf`, `.hex` und `.bin`. Eine
-`.elf` oder `.hex` bringt ihre Zieladresse mit; fuer eine `.bin` setzt das
+Als Bootloader gehen `.elf`, `.hex` und `.bin`, als App nur `.bin` oder ein
+kombiniertes App+Meta-Hex. Eine `.elf` oder `.hex` bringt ihre Zieladresse mit; fuer eine `.bin` setzt das
 Tool sie selbst ein (Bootloader 0x08000000, App 0x08008000). Zu einer
 App-`.bin` schreibt es zusaetzlich die Metadaten-Seite (0x0801E800) mit
 Groesse und CRC32 - ohne die startet der Bootloader die App nicht. Ein

@@ -39,6 +39,7 @@ schon gilt (dann schreibt es nichts).
 import argparse
 import glob
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -53,7 +54,7 @@ import zlib
 # Wechsel und liegt ueber allen bisher ausgelieferten exe-Nummern, damit
 # die Reihenfolge eindeutig bleibt. Freigabe per Tag vX.Y.Z in diesem
 # Repository; die CI prueft, dass Tag und diese Zahl zusammenpassen.
-TOOL_VERSION = "2.0.0"
+TOOL_VERSION = "2.0.1"
 
 # ---- Flash-Layout ----
 # Kopie aus Core/Inc/dfu_common.h im Repository BootloaderCube. Die vier
@@ -65,6 +66,7 @@ BOOT_ADDR = 0x08000000
 APP_ADDR = 0x08008000
 META_ADDR = 0x0801E800
 META_MAGIC = 0xB007A99C
+APP_MAX = 90 * 1024
 
 # ---- OTP-Konstanten ----
 # Kopie aus Core/Inc/hw_otp.h im Repository CAN_FuellstandsensorBLE,
@@ -239,7 +241,20 @@ def slot_check(magic, variant, rev):
     return (~x) & 0xFF
 
 
+def buchstabe(text):
+    """Platinen-Buchstabe pruefen. Alles ausser A..Z liest die Firmware als
+    ungueltigen Slot - der Platz im OTP waere unwiderruflich verbraucht und
+    das Geraet trotzdem ohne Kennung."""
+    rev = (text or "").strip().upper()
+    if len(rev) != 1 or not "A" <= rev <= "Z":
+        raise SystemExit("Platinen-Buchstabe muss genau ein Buchstabe A..Z "
+                         "sein, eingegeben ist: '%s'" % text)
+    return rev
+
+
 def slot_bytes(variant, rev):
+    if not ord("A") <= rev <= ord("Z") or not 0 < variant <= 0xFFFF:
+        raise ValueError("ungueltige Kennung %r/%r" % (variant, rev))
     return struct.pack("<HHBBH", OTP_MAGIC, variant, rev,
                        slot_check(OTP_MAGIC, variant, rev), 0)
 
@@ -295,6 +310,66 @@ def flashen(cli, pfad, adresse, was, dry):
         cli_aufruf(cli, ["-d", pfad, "-v"], dry)
 
 
+def hex_adressen(pfad):
+    """(Startadresse, Laenge) aller Datensaetze einer Intel-Hex-Datei."""
+    basis, bereiche = 0, []
+    with open(pfad, "r", encoding="ascii", errors="replace") as f:
+        for nr, zeile in enumerate(f, 1):
+            zeile = zeile.strip()
+            if not zeile:
+                continue
+            try:
+                if zeile[0] != ":":
+                    raise ValueError
+                b = bytes.fromhex(zeile[1:])
+                if len(b) != b[0] + 5 or sum(b) & 0xFF:
+                    raise ValueError
+            except (ValueError, IndexError):
+                raise SystemExit("%s, Zeile %d ist kein gueltiges Intel-Hex."
+                                 % (pfad, nr))
+            if b[3] == 0:
+                bereiche.append((basis + (b[1] << 8 | b[2]), b[0]))
+            elif b[3] == 2:
+                basis = (b[4] << 8 | b[5]) << 4
+            elif b[3] == 4:
+                basis = (b[4] << 8 | b[5]) << 16
+    return bereiche
+
+
+def dateien_pruefen(variant, boot, app):
+    """Alles, was sich ohne Geraet pruefen laesst, bevor irgendetwas
+    geschrieben wird."""
+    for pfad in (boot, app):
+        if pfad and not os.path.isfile(pfad):
+            raise SystemExit("Datei nicht gefunden: %s" % pfad)
+    if not app:
+        return
+    name = os.path.basename(app)
+    treffer = re.search(r"hwv?[_-]?(\d{4})(?!\d)", name, re.IGNORECASE)
+    if treffer and int(treffer.group(1)) != variant:
+        raise SystemExit(
+            "Die App-Datei ist fuer Variante %s, gewaehlt ist %d: %s"
+            % (treffer.group(1), variant, name))
+    endung = os.path.splitext(app)[1].lower()
+    if endung == ".bin":
+        groesse = os.path.getsize(app)
+        if not 0 < groesse <= APP_MAX:
+            raise SystemExit("App hat %d Byte, erlaubt sind 1..%d."
+                             % (groesse, APP_MAX))
+    elif endung == ".hex":
+        # Ohne Metadaten-Seite startet der Bootloader die App nicht.
+        if not any(a <= META_ADDR < a + n for a, n in hex_adressen(app)):
+            raise SystemExit(
+                "%s enthaelt keine Metadaten, der Bootloader wuerde die App "
+                "nicht starten. Bitte die .bin oder das kombinierte "
+                "App+Meta-Hex verwenden." % name)
+    else:
+        raise SystemExit(
+            "Als App gehen nur .bin oder App+Meta-Hex. Einer %s fehlen die "
+            "Metadaten, der Bootloader wuerde die App nicht starten."
+            % (endung or "Datei ohne Endung"))
+
+
 def meta_bytes(roh):
     """Metadaten-Seite zu einer App-.bin: magic, Groesse, CRC32, reserved.
     Layout und CRC (IEEE/zlib) wie in dfu_common.h bzw. main.c."""
@@ -306,6 +381,8 @@ def provisionieren(cli, variant, rev, boot, app, dry):
     """Fuehrt alles aus und liefert ein Ergebnis-Dict fuer die Anzeige:
     kennung, vorher (Tupel oder None), slot (Index oder None wenn nichts
     geschrieben wurde), boot/app (geflasht ja/nein)."""
+    rev = buchstabe(rev)
+    dateien_pruefen(variant, boot, app)
     print("Geraet verbinden und OTP lesen ...")
     daten = otp_lesen(cli, dry)
     gilt, frei = otp_zustand(daten)
@@ -390,7 +467,7 @@ def gui(cli, varianten, quelle):
 
     tk.Label(win, text="Platinen-Buchstabe:").grid(row=1, column=0, sticky="w",
                                                    padx=8, pady=4)
-    rev_wahl = ttk.Combobox(win, width=4,
+    rev_wahl = ttk.Combobox(win, width=4, state="readonly",
                             values=[chr(c) for c in range(ord('A'), ord('Z') + 1)])
     rev_wahl.current(0)
     rev_wahl.grid(row=1, column=1, sticky="w", padx=8, pady=4)
@@ -504,7 +581,12 @@ def gui(cli, varianten, quelle):
 
     def los():
         variant = int(var_wahl.get().split()[0])
-        rev = (rev_wahl.get().strip() or "A").upper()[0]
+        try:
+            rev = buchstabe(rev_wahl.get())
+            dateien_pruefen(variant, pfade["boot"], pfade["app"])
+        except SystemExit as fehler:
+            messagebox.showerror("Eingabe pruefen", str(fehler))
+            return
         if not bestaetigen(variant, rev):
             return
         start_knopf.config(state="disabled", text="Laeuft ...")
@@ -592,10 +674,7 @@ def main():
         gui(cli, varianten, quelle)
         return
 
-    rev = a.rev.strip().upper()
-    if len(rev) != 1 or not ("A" <= rev <= "Z"):
-        raise SystemExit("--rev muss ein Buchstabe A..Z sein.")
-    provisionieren(cli, a.variant, rev, a.boot, a.app, a.dry_run)
+    provisionieren(cli, a.variant, a.rev, a.boot, a.app, a.dry_run)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,21 @@ Versionen. Bis `LevelSense-Provision_v1.1.3.exe` lag es als
 Versionsnummer mit, obwohl es sich unabhaengig vom Bootloader-Binary
 aendert. Freigabe per Tag `vX.Y.Z`.
 
+## 2.0.1
+
+**Platinen-Buchstabe.** Die Oberflaeche nahm jedes Zeichen an und schrieb
+es ins OTP. Der Eintrag war fuer die Firmware ungueltig, der Platz aber
+verbraucht. Jetzt geht nur A bis Z, geprueft vor dem ersten Zugriff auf
+das Geraet.
+
+**App-Dateien.** Eine `.elf` oder ein Hex ohne Metadaten liess sich als App
+flashen, der Bootloader startete sie danach nicht. Beides wird abgelehnt,
+ebenso eine zu grosse Datei und eine `.bin`, deren Name eine andere
+Hardware-Variante nennt.
+
+**Tests** ohne Geraet: `python -m unittest discover -s tests`. Sie laufen
+auch vor jeder Freigabe.
+
 ## 2.0.0
 
 **Bin-Dateien liessen sich nicht flashen.** Das Tool reichte die Datei
