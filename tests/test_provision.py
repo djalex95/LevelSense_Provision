@@ -1,4 +1,5 @@
 """Tests ohne Geraet:  python -m unittest discover -s tests"""
+import hashlib
 import os
 import sys
 import tempfile
@@ -20,16 +21,25 @@ class Provision(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.d = d.name
         self.otp = bytearray(b"\xFF" * 128)
+        self.flash = bytes(range(256)) * 512
+        self.uid = bytes(range(1, 13))
+        self.kurz = False
         self.aufrufe = []
         echt = p.cli_aufruf
         self.addCleanup(setattr, p, "cli_aufruf", echt)
         p.cli_aufruf = self.cli
 
-    def cli(self, _cli, args, _dry):
+    def cli(self, _cli, args, dry):
         self.aufrufe.append(args)
+        if dry:
+            return ""
         if args[0] == "-r":
+            daten = {p.OTP_ADDR: bytes(self.otp).ljust(p.OTP_SIZE, b"\xFF"),
+                     p.BOOT_ADDR: self.flash,
+                     p.UID_ADDR: self.uid}[int(args[1], 16)][:int(args[2], 16)]
             with open(args[3], "wb") as f:
-                f.write(self.otp)
+                f.write(daten[:-1] if self.kurz and len(daten) == p.FLASH_SIZE
+                        else daten)
         elif args[0] == "-d" and len(args) > 2 and args[2].startswith("0x1FFF"):
             o = int(args[2], 16) - p.OTP_ADDR
             with open(args[1], "rb") as f:
@@ -82,6 +92,57 @@ class Provision(unittest.TestCase):
             self.assertEqual(self.aufrufe, [], name)
         with self.assertRaises(SystemExit):
             p.dateien_pruefen(1003, os.path.join(self.d, "fehlt.elf"), None)
+
+    def geschrieben(self):
+        return [a for a in self.aufrufe if a[0] == "-d"]
+
+    def test_sicherung_vor_bootloader(self):
+        self.otp[:8] = p.slot_bytes(1000, ord("A"))
+        boot = self.datei("Bootloader.bin", b"BL")
+        ordner = os.path.join(self.d, "neu", "Sicherungen")
+        e = p.provisionieren("cli", 1000, "A", boot, None, False, ordner)
+        # Nur der Bootloader wird geschrieben, und erst nach dem Lesen.
+        self.assertEqual(self.geschrieben(), [["-d", boot, "0x08000000", "-v"]])
+        arten = [a[0] for a in self.aufrufe]
+        self.assertEqual(arten, ["-r"] * 4 + ["-d", "-rst"])
+        self.assertEqual(os.path.dirname(e["sicherung"]), ordner)
+        self.assertTrue(e["sicherung"].endswith("_1000A_" + self.uid.hex().upper()))
+        inhalt = {}
+        for name in ("flash.bin", "otp.bin", "uid.bin"):
+            with open(os.path.join(e["sicherung"], name), "rb") as f:
+                inhalt[name] = f.read()
+        self.assertEqual(inhalt["flash.bin"], self.flash)
+        self.assertEqual(inhalt["otp.bin"][:128], bytes(self.otp))
+        self.assertEqual(inhalt["uid.bin"], self.uid)
+        with open(os.path.join(e["sicherung"], "SHA256.txt")) as f:
+            self.assertEqual(f.read().splitlines(), [
+                "%s *%s" % (hashlib.sha256(d).hexdigest(), n)
+                for n, d in inhalt.items()])
+
+    def test_ohne_sicherung_wird_nichts_geschrieben(self):
+        boot = self.datei("Bootloader.bin", b"BL")
+        # Ziel ist eine Datei statt eines Ordners
+        with self.assertRaises(SystemExit):
+            p.provisionieren("cli", 1000, "A", boot, None, False, boot)
+        self.assertEqual(self.geschrieben(), [])
+        # Flash nur teilweise gelesen
+        self.kurz = True
+        ordner = os.path.join(self.d, "s")
+        with self.assertRaises(SystemExit):
+            p.provisionieren("cli", 1000, "A", boot, None, False, ordner)
+        self.assertEqual(self.geschrieben(), [])
+        self.assertFalse(os.path.exists(ordner))
+
+    def test_sicherung_entfaellt(self):
+        ordner = os.path.join(self.d, "s")
+        boot = self.datei("Bootloader.bin", b"BL")
+        p.provisionieren("cli", 1000, "A", boot, None, True, ordner)   # Trockenlauf
+        self.assertNotIn("-r", [a[0] for a in self.aufrufe])
+        self.assertFalse(os.path.exists(ordner))
+        self.flash = b"\xFF" * p.FLASH_SIZE                            # Neugeraet
+        e = p.provisionieren("cli", 1000, "A", boot, None, False, ordner)
+        self.assertIsNone(e["sicherung"])
+        self.assertFalse(os.path.exists(ordner))
 
 
 if __name__ == "__main__":

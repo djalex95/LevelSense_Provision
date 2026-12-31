@@ -6,6 +6,15 @@ Versionen. Bis `LevelSense-Provision_v1.1.3.exe` lag es als
 Versionsnummer mit, obwohl es sich unabhaengig vom Bootloader-Binary
 aendert. Freigabe per Tag `vX.Y.Z`.
 
+## 2.1.0
+
+**Sicherung vor dem Schreiben.** Das Tool liest jetzt vor dem ersten
+Schreibzugriff Flash, OTP und UID aus und legt sie mit Pruefsummen im Ordner
+`Sicherungen` neben der exe ab. Schlaegt das fehl, schreibt es nichts auf das
+Geraet. Ordner und Abschalten: in der Oberflaeche oder per `--sicherung
+ORDNER` und `--ohne-sicherung`. Die Dateien enthalten Kalibrierung und
+moeglicherweise die PIN, also vertraulich behandeln.
+
 ## 2.0.1
 
 **Platinen-Buchstabe.** Die Oberflaeche nahm jedes Zeichen an und schrieb

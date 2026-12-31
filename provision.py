@@ -14,6 +14,9 @@ Ohne Argumente startet eine kleine Oberflaeche (tkinter). Fuer
 Automatisierung: provision.py --variant 1003 --rev A [--boot X.elf]
 [--app X.hex] [--dry-run].
 
+Vor dem ersten Schreibzugriff sichert das Tool Flash, OTP und UID in den
+Ordner "Sicherungen" neben der exe (--sicherung / --ohne-sicherung).
+
 elf und hex bringen ihre Zieladresse mit, eine .bin nicht - fuer .bin
 setzt das Tool die Adressen aus dfu_common.h ein (Bootloader 0x08000000,
 App 0x08008000). Zu einer App-.bin schreibt es zusaetzlich die
@@ -37,7 +40,9 @@ schon gilt (dann schreibt es nichts).
 """
 
 import argparse
+import datetime
 import glob
+import hashlib
 import os
 import re
 import shutil
@@ -54,7 +59,7 @@ import zlib
 # Wechsel und liegt ueber allen bisher ausgelieferten exe-Nummern, damit
 # die Reihenfolge eindeutig bleibt. Freigabe per Tag vX.Y.Z in diesem
 # Repository; die CI prueft, dass Tag und diese Zahl zusammenpassen.
-TOOL_VERSION = "2.0.1"
+TOOL_VERSION = "2.1.0"
 
 # ---- Flash-Layout ----
 # Kopie aus Core/Inc/dfu_common.h im Repository BootloaderCube. Die vier
@@ -67,6 +72,7 @@ APP_ADDR = 0x08008000
 META_ADDR = 0x0801E800
 META_MAGIC = 0xB007A99C
 APP_MAX = 90 * 1024
+FLASH_SIZE = 128 * 1024
 
 # ---- OTP-Konstanten ----
 # Kopie aus Core/Inc/hw_otp.h im Repository CAN_FuellstandsensorBLE,
@@ -75,6 +81,12 @@ OTP_ADDR = 0x1FFF7000
 OTP_SLOTS = 16
 OTP_MAGIC = 0x4857
 SLOT_SIZE = 8
+OTP_SIZE = 1024         # ganzer OTP-Bereich, die Slots belegen nur den Anfang
+
+# ---- Sicherung ----
+UID_ADDR = 0x1FFF7590
+UID_SIZE = 12
+SICHERUNG_ORDNER = "Sicherungen"
 
 # ---- Hardware-Varianten ----
 # Nur der Ausgangspunkt: diese Liste gilt, solange keine varianten.txt
@@ -111,6 +123,10 @@ def basis_verzeichnis():
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def sicherung_standard():
+    return os.path.join(basis_verzeichnis(), SICHERUNG_ORDNER)
 
 
 def varianten_zerlegen(text, pfad):
@@ -294,6 +310,59 @@ def otp_zustand(daten):
     return gueltig, frei
 
 
+def bereich_lesen(cli, adresse, laenge):
+    """Liest einen Speicherbereich und prueft, dass er vollstaendig ist."""
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, "bereich.bin")
+        cli_aufruf(cli, ["-r", "0x%08X" % adresse, "0x%X" % laenge, f], False)
+        try:
+            with open(f, "rb") as datei:
+                daten = datei.read()
+        except OSError as fehler:
+            raise SystemExit("Lesen @ 0x%08X fehlgeschlagen: %s"
+                             % (adresse, fehler))
+    if len(daten) != laenge:
+        raise SystemExit("Lesen @ 0x%08X unvollstaendig: %d statt %d Byte."
+                         % (adresse, len(daten), laenge))
+    return daten
+
+
+def sichern(cli, ordner, kennung):
+    """Legt Flash, OTP und UID samt Pruefsummen in einem neuen Unterordner
+    ab und liefert dessen Pfad - None bei einem leeren Neugeraet. Jeder
+    Fehler bricht ab, damit nie ohne Sicherung geschrieben wird."""
+    print("Sicherung lesen ...")
+    teile = {
+        "flash.bin": bereich_lesen(cli, BOOT_ADDR, FLASH_SIZE),
+        "otp.bin": bereich_lesen(cli, OTP_ADDR, OTP_SIZE),
+        "uid.bin": bereich_lesen(cli, UID_ADDR, UID_SIZE),
+    }
+    if not (teile["flash.bin"] + teile["otp.bin"]).strip(b"\xFF"):
+        print("Flash und OTP sind leer - nichts zu sichern.")
+        return None
+    ziel = os.path.join(os.path.abspath(ordner), "%s_%s_%s" % (
+        datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S"),
+        "%u%s" % kennung if kennung else "ohne-Kennung",
+        teile["uid.bin"].hex().upper()))
+    try:
+        os.makedirs(ziel)
+        for name, daten in teile.items():
+            with open(os.path.join(ziel, name), "wb") as f:
+                f.write(daten)
+            with open(os.path.join(ziel, name), "rb") as f:
+                if f.read() != daten:
+                    raise OSError("%s falsch zurueckgelesen" % name)
+        with open(os.path.join(ziel, "SHA256.txt"), "w",
+                  encoding="ascii", newline="\n") as f:
+            for name, daten in teile.items():
+                f.write("%s *%s\n" % (hashlib.sha256(daten).hexdigest(), name))
+    except OSError as fehler:
+        raise SystemExit("Sicherung nicht moeglich, es wurde nichts auf das "
+                         "Geraet geschrieben: %s" % fehler)
+    print("Gesichert: %s" % ziel)
+    return ziel
+
+
 def ist_bin(pfad):
     return os.path.splitext(pfad)[1].lower() == ".bin"
 
@@ -377,10 +446,12 @@ def meta_bytes(roh):
                        zlib.crc32(roh) & 0xFFFFFFFF, 0xFFFFFFFF)
 
 
-def provisionieren(cli, variant, rev, boot, app, dry):
+def provisionieren(cli, variant, rev, boot, app, dry, sicherung=None):
     """Fuehrt alles aus und liefert ein Ergebnis-Dict fuer die Anzeige:
     kennung, vorher (Tupel oder None), slot (Index oder None wenn nichts
-    geschrieben wurde), boot/app (geflasht ja/nein)."""
+    geschrieben wurde), boot/app (geflasht ja/nein), sicherung (Pfad oder
+    None). sicherung = Ordner fuer die Sicherung vor dem Schreiben, None =
+    keine."""
     rev = buchstabe(rev)
     dateien_pruefen(variant, boot, app)
     print("Geraet verbinden und OTP lesen ...")
@@ -399,6 +470,12 @@ def provisionieren(cli, variant, rev, boot, app, dry):
             raise SystemExit("Alle %d OTP-Slots sind belegt - keine "
                              "Korrektur mehr moeglich." % OTP_SLOTS)
         schreiben = True
+
+    gesichert = None
+    if sicherung and dry:
+        print("Trockenlauf: Sicherung nach %s entfaellt." % sicherung)
+    elif sicherung and (boot or app or schreiben):
+        gesichert = sichern(cli, sicherung, gilt)
 
     if boot:
         flashen(cli, boot, BOOT_ADDR, "Bootloader", dry)
@@ -447,11 +524,12 @@ def provisionieren(cli, variant, rev, boot, app, dry):
         "slot": slot_geschrieben,
         "boot": bool(boot),
         "app": bool(app),
+        "sicherung": gesichert,
     }
 
 
 # ---- Oberflaeche ----
-def gui(cli, varianten, quelle):
+def gui(cli, varianten, quelle, sicherung):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
@@ -577,6 +655,8 @@ def gui(cli, varianten, quelle):
         zeilen.append("Bootloader geflasht: %s"
                       % ("ja" if e["boot"] else "nein"))
         zeilen.append("App+Meta geflasht: %s" % ("ja" if e["app"] else "nein"))
+        zeilen.append("Sicherung: %s" % (
+            os.path.basename(e["sicherung"]) if e["sicherung"] else "keine"))
         return "\n".join(zeilen)
 
     def los():
@@ -593,7 +673,9 @@ def gui(cli, varianten, quelle):
         win.update()
         try:
             e = provisionieren(cli, variant, rev, pfade["boot"],
-                               pfade["app"], dry=False)
+                               pfade["app"], dry=False,
+                               sicherung=ziel["ordner"] if sichern_an.get()
+                               else None)
             ergebnis_feld.config(text=ergebnis_text(e))
         except SystemExit as fehler:
             ergebnis_feld.config(text="FEHLER: %s" % fehler)
@@ -601,8 +683,29 @@ def gui(cli, varianten, quelle):
         finally:
             start_knopf.config(state="normal", text="Provisionieren")
 
-    start_knopf = tk.Button(win, text="Provisionieren", command=los)
-    start_knopf.grid(row=4, column=0, columnspan=2, pady=8)
+    # Sicherung: Haken steht bei jedem Start wieder, ausser das Tool wurde
+    # mit --ohne-sicherung aufgerufen.
+    ziel = {"ordner": sicherung or sicherung_standard()}
+    sichern_an = tk.BooleanVar(value=sicherung is not None)
+
+    def ordner_waehlen():
+        p = filedialog.askdirectory(initialdir=os.path.dirname(ziel["ordner"]))
+        if p:
+            ziel["ordner"] = os.path.normpath(p)
+            ordner_feld.config(text=ziel["ordner"])
+
+    aktion = tk.Frame(win)
+    aktion.grid(row=4, column=0, columnspan=2, sticky="we", padx=8, pady=4)
+    aktion.columnconfigure(0, weight=1)
+    tk.Checkbutton(aktion, text="Vorher Flash, OTP und UID sichern nach:",
+                   variable=sichern_an).grid(row=0, column=0, sticky="w")
+    tk.Button(aktion, text="Ordner ...", command=ordner_waehlen).grid(
+        row=0, column=1, sticky="e")
+    ordner_feld = tk.Label(aktion, text=ziel["ordner"], anchor="w",
+                           justify="left", wraplength=500, fg="#555555")
+    ordner_feld.grid(row=1, column=0, columnspan=2, sticky="we", padx=20)
+    start_knopf = tk.Button(aktion, text="Provisionieren", command=los)
+    start_knopf.grid(row=2, column=0, columnspan=2, pady=8)
     win.mainloop()
 
 
@@ -647,6 +750,13 @@ def main():
     ap.add_argument("--app", help="App: App+Meta-Hex oder .bin (dann "
                                     "schreibt das Tool die Metadaten)")
     ap.add_argument("--cli", help="Pfad zu STM32_Programmer_CLI")
+    sich = ap.add_mutually_exclusive_group()
+    sich.add_argument("--sicherung", metavar="ORDNER",
+                      default=sicherung_standard(),
+                      help="Ordner fuer die Sicherung vor dem Schreiben "
+                           "(sonst %s neben dem Programm)" % SICHERUNG_ORDNER)
+    sich.add_argument("--ohne-sicherung", action="store_true",
+                      help="vor dem Schreiben nicht sichern")
     ap.add_argument("--dry-run", action="store_true",
                     help="nur anzeigen, nichts schreiben")
     a = ap.parse_args()
@@ -670,11 +780,13 @@ def main():
     cli = cli_suchen(a.cli)
     print("STM32_Programmer_CLI: %s" % cli)
 
+    sicherung = None if a.ohne_sicherung else a.sicherung
     if a.variant is None:
-        gui(cli, varianten, quelle)
+        gui(cli, varianten, quelle, sicherung)
         return
 
-    provisionieren(cli, a.variant, a.rev, a.boot, a.app, a.dry_run)
+    provisionieren(cli, a.variant, a.rev, a.boot, a.app, a.dry_run,
+                   sicherung)
 
 
 if __name__ == "__main__":

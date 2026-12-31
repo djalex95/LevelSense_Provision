@@ -35,6 +35,30 @@ beschreibbar. Das Tool schreibt deshalb immer in den ersten leeren
 Slot, ueberspringt das Schreiben, wenn der Wunschzustand schon gilt,
 und legt bei Abweichung einen Korrektur-Slot an (16 Slots insgesamt).
 
+## Sicherung vor dem Schreiben
+
+Vor dem ersten Schreibzugriff liest das Tool den ganzen Flash (128 KiB), das
+OTP und die UID und legt sie in einem neuen Unterordner ab:
+
+    Sicherungen/<Datum>_<Uhrzeit>_<Kennung>_<UID>/
+        flash.bin  otp.bin  uid.bin  SHA256.txt
+
+Der Ordner `Sicherungen` liegt neben der exe (beim Start aus dem Quelltext:
+neben `provision.py`). Einen anderen waehlt man in der Oberflaeche oder per
+`--sicherung ORDNER`; `--ohne-sicherung` bzw. der Haken in der Oberflaeche
+schaltet sie ab. Schlaegt die Sicherung fehl, bricht das Tool ab, ohne etwas
+zu schreiben. Ein leeres Neugeraet wird nicht gesichert.
+
+`flash.bin` enthaelt Kalibrierung, Einstellungen und moeglicherweise die PIN:
+vertraulich behandeln und nur in das Geraet mit derselben UID zurueckspielen.
+
+## Nur den Bootloader aktualisieren
+
+Nur eine Bootloader-Datei waehlen (bzw. nur `--boot` angeben) und die App
+leer lassen. App und Einstellungen bleiben dann stehen. Variante und
+Buchstabe muessen dem Geraet entsprechen: bei einer Abweichung schreibt das
+Tool einen unwiderruflichen Korrektur-Slot ins OTP.
+
 ## Gemeinsame Boardcodes und Typenschild
 
 Die bestehenden Varianten 1000, 1001 und 1003 bleiben unverändert. 1000–1999 kennzeichnen Sensoren, 2000–2999 Ausgänge (2001 CAN LED-Dimmer, 2002 CAN-Relaiskarte). Die Revision bleibt ein eigenes Feld. In der OTP-Kennung 1003A steht A für die Revision. 1001 und 1003 werden auf derselben Leiterplatte bestückt. Den Druckbereich vor dem Programmieren an der Bestückung prüfen und die konkrete Variante auf dem Typenschild angeben.

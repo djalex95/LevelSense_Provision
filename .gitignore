@@ -10,6 +10,9 @@ __pycache__/
 # Wird vom Tool neben der exe bzw. neben provision.py angelegt.
 varianten.txt
 
+# Sicherungen aus Geraeten - enthalten Kalibrierung und evtl. die PIN.
+Sicherungen/
+
 # Sicherungskopien / IDE / OS
 *.bak
 .idea/
